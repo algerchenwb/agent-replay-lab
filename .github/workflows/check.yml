@@ -17,4 +17,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m replay_lab demo
       - run: python -m replay_lab matrix --summary
+      - run: |
+          python -m replay_lab.investigate record queue --out "${RUNNER_TEMP}/trace.json"
+          python -m replay_lab.investigate replay "${RUNNER_TEMP}/trace.json"
       - run: python -m unittest discover -v
