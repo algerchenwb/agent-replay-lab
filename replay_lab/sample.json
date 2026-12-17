@@ -1,0 +1,4 @@
+{
+  "model": {"tool": "ticket.create", "title": "Investigate simulated queue lag"},
+  "response": {"ticket_id": 1, "title": "Investigate simulated queue lag"}
+}

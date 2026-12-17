@@ -1,2 +1,65 @@
-# agent-replay-lab
-A reproducible Python lab for durable agent workflows, crash recovery, idempotent tool calls, and offline replay.
+# Agent Replay Lab
+
+**工具成功了，Agent 却没收到结果。重启时，应该重试吗？**
+
+本实验模拟一个排队积压告警。模型计划创建工单，人批准后，工具将工单写入独立数据库。此时强制终止进程，不让 Agent 写入结果。重启后检查真实工单数，而不是相信 Agent 自述。
+
+## 30 秒复现
+
+在项目根目录执行，推荐 Python 3.12（含 SQLite），无第三方依赖、网络请求、API Key 或业务数据。Windows 可用 `py -3.12` 替代 `python3`。
+
+```sh
+python3 -m replay_lab demo
+python3 -m unittest discover -v
+```
+
+演示用临时目录，自动模拟批准；每一步都启动新解释器。预期：
+
+```text
+init     pending    calls=0 tickets=0
+approve  ready      calls=0 tickets=0
+CRASH after-commit (exit 86); starting fresh process
+status   in_flight  calls=1 tickets=1
+run      done       calls=2 tickets=1
+replay   done       fixture matched; no tool calls
+```
+
+两次调用只产生一张工单。相同请求键的去重发生在工具端，不依赖 Agent 猜测上次是否成功。
+
+## 手动走一次
+
+以下命令按行执行，非零退出码是实验的一部分。默认保存到当前目录的 `.lab/`。需要新实验时，每条命令都在子命令前加同一个参数，如 `python3 -m replay_lab --state .lab/case2 init --unsafe`。
+
+```sh
+python3 -m replay_lab init
+python3 -m replay_lab run                    # 退出 3：未批准，不发请求
+python3 -m replay_lab status                 # 查看计划和动作键
+python3 -m replay_lab approve                # 仅批准，不执行
+python3 -m replay_lab run --crash after-commit  # 退出 86
+python3 -m replay_lab status                 # 此时工单已存在，但事件里没有 result
+python3 -m replay_lab run                    # 恢复，再执行也不会增加工单
+python3 -m replay_lab record > snapshot.json
+python3 -m replay_lab replay --fixture snapshot.json
+```
+
+最后两行使用 Bash 或其他 UTF-8 重定向环境。也可以直接执行 `python3 -m replay_lab replay` 对照内置样本。修改 snapshot.json 的 ticket_id 后回放将以 2 退出，可作为回归测试。
+
+| 故障注入命令 | 最后持久化事件 | 下次 run |
+| --- | --- | --- |
+| approve --crash after-approval | approve | 无需重新批准，首次调用 |
+| run --crash before-call | approve（首次执行） | 尚未写 dispatch，可调用 |
+| run --crash after-dispatch | dispatch，但没有发出请求 | 有幂等键可重试；无幂等键仍暂停 |
+| run --crash after-commit | dispatch | 复用同一键，返回原工单 |
+| 同上，但用 init --unsafe 初始化 | dispatch | 进入 uncertain，退出 4；再次 run 仍不重试 |
+
+## 持久化设计
+
+- **worker.db**：SQLite 写锁跨进程串行化同一目录的命令。锁所在的数据库与事件数据库分开，因此持锁期间仍可提交检查点。进程退出后系统释放锁，不能靠删锁文件恢复。
+- **events.db**：按序追加 plan → approve → dispatch → result。每条事件独立提交，状态通过重放推导。连续序号与 SHA-256 链会发现中间的事件丢失或负载被修改；这不是签名，也不能检测可重新计算哈希的攻击者或任意尾部截断。首次计划固定随机操作键，审批和每次请求都绑定该键。
+- **tickets.db**：工单表的唯一键约束与调用审计在同一个工具事务里提交。关闭幂等能力时键为 NULL，不依赖唯一约束。状态命令可查看两侧的计数，但恢复逻辑不根据计数猜测成功。
+- **不确定窗口**：dispatch 先于工具执行落盘，因此写完 dispatch、尚未请求时崩溃也可能进入人工核对。这是有意的保守取舍。uncertain 为终态，实验不提供强制重发。
+- **回放**：sample.json 是合成的模型工具选择及预期响应。init 从中读取计划，工具响应来自实际 SQLite 事务；record 导出计划与响应。replay 只读本地事件，校验转换、审批、键及与样本的一致性，无需下游在线。它不评估模型推理质量。
+
+## 边界与扩展
+
+每目录一个动作、支持同机多个进程竞争（锁串行化，不支持跨主机），仅适用于有可靠 SQLite 文件锁的本地磁盘；不是多租户审批系统，也不防本地日志篡改。示例用显式 CLI 审批代替身份鉴权。未接真实 LLM、MCP 或 HTTP；不承诺任意外部系统的 exactly-once。下一步可将 create_ticket 替换为具有明确幂等契约的远程适配器，并复用 tests/test_cli.py 的故障矩阵。分布式工作进程还需要支持租约、过期处理及防止陈旧执行者继续写入。旧版实验数据库没有哈希列，请为本版选择新的 --state 目录，不要复用旧数据库。
