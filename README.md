@@ -57,9 +57,29 @@ python3 -m replay_lab replay --fixture snapshot.json
 - **worker.db**：SQLite 写锁跨进程串行化同一目录的命令。锁所在的数据库与事件数据库分开，因此持锁期间仍可提交检查点。进程退出后系统释放锁，不能靠删锁文件恢复。
 - **events.db**：按序追加 plan → approve → dispatch → result。每条事件独立提交，状态通过重放推导。连续序号与 SHA-256 链会发现中间的事件丢失或负载被修改；这不是签名，也不能检测可重新计算哈希的攻击者或任意尾部截断。首次计划固定随机操作键，审批和每次请求都绑定该键。
 - **tickets.db**：工单表的唯一键约束与调用审计在同一个工具事务里提交。关闭幂等能力时键为 NULL，不依赖唯一约束。状态命令可查看两侧的计数，但恢复逻辑不根据计数猜测成功。
-- **不确定窗口**：dispatch 先于工具执行落盘，因此写完 dispatch、尚未请求时崩溃也可能进入人工核对。这是有意的保守取舍。uncertain 为终态，实验不提供强制重发。
+- **不确定窗口**：dispatch 先于工具执行落盘，因此写完 dispatch、尚未请求时崩溃也可能进入人工核对。这是有意的保守取舍。uncertain 禁止自动重发，必须明确人工核对或放弃。
 - **回放**：sample.json 是合成的模型工具选择及预期响应。init 从中读取计划，工具响应来自实际 SQLite 事务；record 导出计划与响应。replay 只读本地事件，校验转换、审批、键及与样本的一致性，无需下游在线。它不评估模型推理质量。
 
 ## 边界与扩展
 
 每目录一个动作、支持同机多个进程竞争（锁串行化，不支持跨主机），仅适用于有可靠 SQLite 文件锁的本地磁盘；不是多租户审批系统，也不防本地日志篡改。示例用显式 CLI 审批代替身份鉴权。未接真实 LLM、MCP 或 HTTP；不承诺任意外部系统的 exactly-once。下一步可将 create_ticket 替换为具有明确幂等契约的远程适配器，并复用 tests/test_cli.py 的故障矩阵。分布式工作进程还需要支持租约、过期处理及防止陈旧执行者继续写入。旧版实验数据库没有哈希列，请为本版选择新的 --state 目录，不要复用旧数据库。
+
+## 十项扩展：从故障复现到人工处置
+
+| 能力 | 入口与验证 |
+|---|---|
+| 1. 版本化模型快照 | `init --fixture file.json`：接受可选的 `schema_version: 1`，旧文件等同 v1；未知版本在建账前拒绝。 |
+| 2. 拒绝审批 | `reject --reason "Duplicate request"`：记录原因，阻止后来运行或批准触发调用。 |
+| 3. 持久尝试预算 | `init --max-attempts 2`：重启不重置预算，耗尽后暂停；预算计入 dispatch，即使不确定请求是否真正发出。旧版默认不限制。 |
+| 4. 可注入超时 | `run --timeout before-tool` 或 `after-tool`：模拟没有可依赖的响应（退出 5），前者不写工单，后者先提交工单。不是实际网络超时计时器。 |
+| 5. 人工裁决 | `resolve --ticket-id 1 --reason "Checked ticket"` 或 `resolve --abandon --reason "Not safe"`：只处理 uncertain，不发新请求。确认检查模拟数据库的 ID 和标题，仍由人工负责确认归属。 |
+| 6. 只读预演 | `preview`：判断下一次无故障 run 会不会发请求；不修改状态、不访问工具数据库。 |
+| 7. 快照比较 | `diff previous.json next.json`：报告模型计划/工具响应实际差异，差异退出 7。 |
+| 8. 可移植审计轨迹 | `trace > trace.json`，随后可在无数据库目录运行 `verify-trace trace.json`：校验状态机、摘要和末尾状态；不是外部签名。 |
+| 9. 故障矩阵 | `matrix`：独立运行六个场景，检查审批、崩溃、重试、超时、真实副作用计数。 |
+| 10. 聚合报告 | `matrix --summary`：JSON 输出通过数、调用和工单计数及逐场景断言，断言失败退出 6，适合 CI。 |
+
+手动试一下最危险的组合：先在新目录使用 `init --unsafe`，
+随后 `approve`、`run --timeout after-tool`、`run`。此时 `status`
+会显示已写入 1 张工单但状态不确定；使用 `resolve --ticket-id 1 --reason "已人工检查"`
+关闭事件，无需重发。所有命令应共用同一个 `--state`。拒绝或放弃后的 run 退出 8。

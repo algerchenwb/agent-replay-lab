@@ -16,4 +16,5 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m replay_lab demo
+      - run: python -m replay_lab matrix --summary
       - run: python -m unittest discover -v
