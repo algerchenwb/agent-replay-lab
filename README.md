@@ -104,3 +104,5 @@ python3 -m replay_lab.investigate record queue --provider openai --out live-inve
 仅这一显式路径联网且可能产生费用；固定官方 API 地址、不跟随跳转、不自动重试。HTTP 套接字超时 10 秒，不是全流程硬截止时间。模型参数、输出及工具结果记录在轨迹内，不含密钥；真实模型文本仍应在分享前检查。API 模型设置仅用于作品运行，不代表开发代理的模型。
 
 回放不重新生成答案：编排器重新计算每个模型/工具请求并与轨迹逐一比对，从记录中读回响应。请求漂移、漏读、尾部多余交互或摘要不符都报错；摘要不是签名。一次请求获得最终结果后才写出轨迹，不支持恢复被中断的调查。协议采用 [MCP 2025-06-18 stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)，API 用 [Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)。测试覆盖本地 MCP 子进程与模拟 HTTP 的 API 请求/响应契约，不调用付费 API。
+
+Support the creator: [Railcheck Lab on Afdian](https://afdian.com/a/railcheck-lab)
